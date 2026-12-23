@@ -400,7 +400,9 @@
     try {
       const result = await api.burnVideo({ ...plan, unicodeImages: state.unicodeImages });
       byId('burn_progress').value = result.canceled ? 0 : 100;
-      byId('burn_status').textContent = result.canceled ? '中止しました。' : `保存しました：${result.filePath}`;
+      byId('burn_status').textContent = result.partial
+        ? `中止しました。ここまでの動画を保存しました：${result.filePath}`
+        : result.canceled ? '中止しました。' : `保存しました：${result.filePath}`;
     } catch (error) {
       byId('burn_status').textContent = error.message;
     } finally { setBusy(false); }

@@ -54,6 +54,15 @@ test('frame-rate choices accept only supported rates and retain exact NTSC fract
   assert.throws(() => validatePlan({ ...plan(), encoder: 'mpeg2video', fps: 'source' }), /固定フレームレート/);
 });
 
+test('image overlays use subpixel oversampling while keeping the requested output size', () => {
+  const event = { assetId: 'emoji', startMs: 0, durationMs: 1000, elapsedMs: 0, x: 10.25, y: 20, speed: 15.5, size: 40, opacity: 1 };
+  const graph = buildGraph({ ...plan(), events: [event], assets: [{ id: 'emoji', path: 'emoji.png' }] });
+  assert.match(graph, /scale=2560:1440/);
+  assert.match(graph, /scale=80:80/);
+  assert.match(graph, /overlay=x='20\.5-\(31\)\*\(t-0\)':y=40/);
+  assert.match(graph, /scale=1280:720:flags=lanczos/);
+});
+
 function inspectTiming(filename) {
   const result = spawnSync(ffmpegPath(), ['-hide_banner', '-i', filename, '-map', '0:v:0', '-vf', 'showinfo', '-fps_mode', 'passthrough', '-an', '-f', 'null', '-'],
     { windowsHide: true, timeout: 30000, maxBuffer: 4 * 1024 * 1024 });
@@ -205,13 +214,29 @@ test('real encoding: GIF animation, repeated occurrences, transparency, timing a
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });
 
-test('encoding cancellation terminates the process', { timeout: 30000 }, async () => {
+test('encoding cancellation finalizes a playable partial MP4', { timeout: 30000 }, async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'csv2ass-cancel-test-'));
   try {
     const input = path.join(directory, 'source.mp4');
-    ffmpeg(['-f', 'lavfi', '-i', 'color=black:s=1280x720:r=30:d=2', '-c:v', 'libx264', '-preset', 'ultrafast', input]);
-    await assert.rejects(runEncoder({ cwd: directory, input, output: path.join(directory, 'cancel.mp4'),
-      plan: plan(), assets: [], onProgress: () => {}, registerProcess: (child) => child.once('spawn', () => child.kill()),
-    }));
+    const output = path.join(directory, 'cancel.mp4');
+    ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=15', '-c:v', 'libx264', '-preset', 'ultrafast', input]);
+    let child;
+    let requested = false;
+    await runEncoder({ cwd: directory, input, output, plan: { ...plan(), preset: 'slow' }, assets: [],
+      onProgress: ({ milliseconds }) => {
+        if (!requested && milliseconds >= 500) {
+          requested = true;
+          child.stdin.write('q\n');
+        }
+      },
+      registerProcess: (process) => { child = process; },
+    });
+    assert.equal(requested, true, 'cancellation should be requested before the full video completes');
+    const info = spawnSync(ffmpegPath(), ['-hide_banner', '-i', output, '-map', '0:v:0', '-vf', 'showinfo', '-an', '-f', 'null', '-'],
+      { windowsHide: true, timeout: 10000, maxBuffer: 2 * 1024 * 1024 });
+    assert.equal(info.status, 0, info.stderr.toString());
+    const frames = [...info.stderr.toString().matchAll(/\bn:\s*\d+\s+pts:/g)].length;
+    assert.ok(frames > 0, 'partial MP4 should contain playable frames');
+    assert.ok(frames < 450, `expected a partial file, received ${frames} frames`);
   } finally { await fs.rm(directory, { recursive: true, force: true }); }
 });

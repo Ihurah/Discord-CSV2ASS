@@ -159,7 +159,14 @@ ipcMain.handle('choose-burn-video', async () => {
 ipcMain.handle('cancel-video-export', () => {
   if (!exportJob) return false;
   exportJob.canceled = true;
-  exportJob.child?.kill();
+  const child = exportJob.child;
+  if (child?.stdin?.writable) {
+    child.stdin.write('q\n');
+    exportJob.killTimer = setTimeout(() => child.kill(), 15000);
+    exportJob.killTimer.unref?.();
+  } else {
+    child?.kill();
+  }
   return true;
 });
 
@@ -219,10 +226,26 @@ ipcMain.handle('burn-video', async (event, plan) => {
     if (job.canceled) return { canceled: true };
     await runEncoder({
       cwd: workDir, input, output: partialOutput, plan, assets,
-      registerProcess: (child) => { job.child = child; if (job.canceled) child.kill(); },
+      registerProcess: (child) => {
+        job.child = child;
+        child.once('close', () => clearTimeout(job.killTimer));
+        if (job.canceled) {
+          if (child.stdin?.writable) {
+            child.stdin.write('q\n');
+            job.killTimer = setTimeout(() => child.kill(), 15000);
+            job.killTimer.unref?.();
+          } else child.kill();
+        }
+      },
       onProgress: (progress) => { if (!event.sender.isDestroyed()) event.sender.send('video-export-progress', progress); },
     });
-    if (job.canceled) return { canceled: true };
+    if (job.canceled) {
+      const completed = await fsp.stat(partialOutput).then((info) => info.size > 0, () => false);
+      if (!completed) return { canceled: true };
+      await fsp.rename(partialOutput, destination);
+      partialOutput = null;
+      return { canceled: true, partial: true, filePath: destination };
+    }
     await fsp.rename(partialOutput, destination);
     partialOutput = null;
     return { canceled: false, filePath: destination };
