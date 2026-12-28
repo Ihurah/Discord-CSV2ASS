@@ -408,7 +408,8 @@ electron.app.on('browser-window-created', (event, window) => {
       assert.equal(await run(`document.documentElement.dataset.uiTheme`), 'light');
       assert.equal(await run(`document.getElementById('val_burn_encoder').value`), 'libx264');
       assert.ok(await run(`document.getElementById('burn_encoding_info').textContent.includes('以前のエンコーダーが利用できない')`));
-      await run(`document.getElementById('open_new_window').click();`);
+      assert.equal(await run(`document.getElementById('open_new_window')`), null);
+      electron.app.emit('second-instance', {}, [process.execPath, '--new-window'], process.cwd());
       const deadline = Date.now() + 10000;
       while (electron.BrowserWindow.getAllWindows().length < 2 && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 50));

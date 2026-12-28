@@ -36,17 +36,9 @@ body.fluent-ready #legacy-app,
   box-sizing: border-box;
 }
 .workspace-nav {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   padding: 0 24px;
   border-bottom: 1px solid var(--colorNeutralStroke2);
   background: var(--colorNeutralBackground1);
-}
-.new-window-button {
-  flex-shrink: 0;
-  white-space: nowrap;
 }
 .workspace-nav [role="tablist"] {
   gap: 12px;

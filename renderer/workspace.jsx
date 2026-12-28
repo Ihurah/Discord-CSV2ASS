@@ -7,7 +7,7 @@ import {
 } from '@fluentui/react-components';
 import {
   ArrowDownload20Regular, ArrowExpand20Regular, Emoji24Regular, Eye24Regular,
-  FolderOpen20Regular, Settings24Regular, Video24Regular, WindowNew20Regular,
+  FolderOpen20Regular, Settings24Regular, Video24Regular,
 } from '@fluentui/react-icons';
 import './workspace.css';
 
@@ -196,7 +196,7 @@ function Workspace({ slots }) {
   return <FluentProvider theme={theme} className="fluent-frame">
     <nav className="workspace-nav" aria-label="作業の切り替え"><TabList selectedValue={active} onTabSelect={selectTab} size="large">
       {tabs.map((tab) => <Tab key={tab.id} id={`tab-${tab.id}`} aria-controls={`panel-${tab.id}`} value={tab.id} icon={tab.icon}>{tab.label}</Tab>)}
-    </TabList><Tooltip content="新しいウィンドウを開く (Ctrl+N)" relationship="label"><Button id="open_new_window" className="new-window-button" appearance="subtle" icon={<WindowNew20Regular />} onClick={() => window.electronAPI?.openNewWindow?.()}>新しいウィンドウ</Button></Tooltip></nav>
+    </TabList></nav>
     <main className="workspace-scroll">
       <div className="workspace-content">
         <div className="page-heading"><div><h1>{current.title}</h1><p>{current.description}</p></div><Badge appearance="outline" color={values.file ? 'success' : 'subtle'}>{values.file ? 'コメント読み込み済み' : 'CSV / XML 対応'}</Badge></div>

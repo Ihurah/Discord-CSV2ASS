@@ -405,6 +405,23 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(() => {
+    if (process.platform === 'win32') {
+      try {
+        app.setUserTasks([
+          {
+            program: process.execPath,
+            arguments: app.isPackaged ? '--new-window' : `"${__dirname}" --new-window`,
+            iconPath: process.execPath,
+            iconIndex: 0,
+            title: '新しいウィンドウ',
+            description: '新しいウィンドウを開きます',
+          },
+        ]);
+      } catch (error) {
+        console.warn(`Failed to set user tasks: ${error.message}`);
+      }
+    }
+
     createWindow();
 
     app.on('activate', () => {
