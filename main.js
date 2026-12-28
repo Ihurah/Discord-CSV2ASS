@@ -1,4 +1,4 @@
-﻿const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const childProcess = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -82,12 +82,37 @@ if (handleSquirrelEvent()) {
   return;
 }
 
-let mainWindow = null;
+const windowStates = new Map();
 let installedFontsPromise = null;
 let libraryPromise;
-let selectedVideo = null;
-let exportJob = null;
 let encodersPromise;
+
+function getWindowState(sender) {
+  const win = BrowserWindow.fromWebContents(sender);
+  if (!win) return null;
+  return windowStates.get(win.webContents.id) || null;
+}
+
+function hasActiveExportJob() {
+  for (const state of windowStates.values()) {
+    if (state.exportJob) return true;
+  }
+  return false;
+}
+
+function cancelExportJob(job) {
+  if (!job) return false;
+  job.canceled = true;
+  const child = job.child;
+  if (child?.stdin?.writable) {
+    child.stdin.write('q\n');
+    job.killTimer = setTimeout(() => child.kill(), 15000);
+    job.killTimer.unref?.();
+  } else {
+    child?.kill();
+  }
+  return true;
+}
 
 function getVideoEncoders() {
   if (!encodersPromise) encodersPromise = detectEncoders().catch((error) => { encodersPromise = null; throw error; });
@@ -123,7 +148,7 @@ ipcMain.handle('get-emoji-settings', async () => {
 let libraryMutation = Promise.resolve();
 function mutateLibrary(action) {
   const next = libraryMutation.then(async () => {
-    if (exportJob) throw new Error('焼き付け中は画像の登録・削除はできません。');
+    if (hasActiveExportJob()) throw new Error('焼き付け中は画像の登録・削除はできません。');
     return action(await getMediaLibrary());
   });
   libraryMutation = next.catch(() => {});
@@ -131,7 +156,8 @@ function mutateLibrary(action) {
 }
 
 ipcMain.handle('add-emoji-image', (event, text) => mutateLibrary(async (library) => {
-  const result = await dialog.showOpenDialog(mainWindow, {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showOpenDialog(win, {
     title: '文字列に割り当てる画像・GIFを選択', properties: ['openFile'],
     filters: [{ name: '画像・GIF', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
   });
@@ -145,45 +171,40 @@ ipcMain.handle('add-emoji-url', (event, { text, url }) => mutateLibrary(async (l
 
 ipcMain.handle('remove-emoji-image', (event, id) => mutateLibrary(async (library) => ({ entries: await library.remove(id) })));
 
-ipcMain.handle('choose-burn-video', async () => {
-  if (exportJob) throw new Error('焼き付け中です。');
-  const result = await dialog.showOpenDialog(mainWindow, {
+ipcMain.handle('choose-burn-video', async (event) => {
+  const state = getWindowState(event.sender);
+  if (!state) throw new Error('ウィンドウが見つかりません。');
+  if (state.exportJob) throw new Error('焼き付け中です。');
+  const result = await dialog.showOpenDialog(state.window, {
     title: '焼き付ける元動画を選択', properties: ['openFile'],
     filters: [{ name: '動画', extensions: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', 'ts'] }],
   });
   if (result.canceled) return { canceled: true };
-  selectedVideo = result.filePaths[0];
-  return { name: path.basename(selectedVideo) };
+  state.selectedVideo = result.filePaths[0];
+  return { name: path.basename(state.selectedVideo) };
 });
 
-ipcMain.handle('cancel-video-export', () => {
-  if (!exportJob) return false;
-  exportJob.canceled = true;
-  const child = exportJob.child;
-  if (child?.stdin?.writable) {
-    child.stdin.write('q\n');
-    exportJob.killTimer = setTimeout(() => child.kill(), 15000);
-    exportJob.killTimer.unref?.();
-  } else {
-    child?.kill();
-  }
-  return true;
+ipcMain.handle('cancel-video-export', (event) => {
+  const state = getWindowState(event.sender);
+  return cancelExportJob(state?.exportJob);
 });
 
 ipcMain.handle('burn-video', async (event, plan) => {
-  if (exportJob) throw new Error('別の動画を焼き付け中です。');
-  if (!selectedVideo) throw new Error('先に元動画を選択してください。');
+  const state = getWindowState(event.sender);
+  if (!state) throw new Error('ウィンドウが見つかりません。');
+  if (state.exportJob) throw new Error('このウィンドウで別の動画を焼き付け中です。');
+  if (!state.selectedVideo) throw new Error('先に元動画を選択してください。');
   validatePlan(plan);
   const encoding = getEncoder(plan.encoder);
-  const input = selectedVideo;
+  const input = state.selectedVideo;
   const job = { child: null, canceled: false };
   job.done = new Promise((resolve) => { job.finish = resolve; });
-  exportJob = job;
+  state.exportJob = job;
   let workDir, partialOutput;
   try {
     const available = (await getVideoEncoders()).find((item) => item.id === encoding.id);
     if (!available?.available) throw new Error(`${encoding.label}は利用できません。${available?.reason || '別のエンコーダーを選択してください。'}`);
-    const result = await dialog.showSaveDialog(mainWindow, {
+    const result = await dialog.showSaveDialog(state.window, {
       title: 'コメント付き動画を保存',
       defaultPath: path.join(path.dirname(input), `${path.parse(input).name}-comments.${encoding.extension}`),
       filters: [{ name: encoding.extension.toUpperCase(), extensions: [encoding.extension] }],
@@ -257,7 +278,7 @@ ipcMain.handle('burn-video', async (event, plan) => {
       if (partialOutput) await fsp.rm(partialOutput, { force: true });
       if (workDir) await fsp.rm(workDir, { recursive: true, force: true });
     } finally {
-      exportJob = null;
+      state.exportJob = null;
       job.finish();
     }
   }
@@ -315,7 +336,8 @@ function getInstalledFonts() {
 ipcMain.handle('get-installed-fonts', () => getInstalledFonts());
 
 ipcMain.handle('save-ass-file', async (event, { defaultPath, content }) => {
-  const result = await dialog.showSaveDialog({
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const result = await dialog.showSaveDialog(win, {
     title: 'ASSファイルを保存',
     defaultPath,
     filters: [{ name: 'ASS Subtitle', extensions: ['ass'] }],
@@ -329,10 +351,17 @@ ipcMain.handle('save-ass-file', async (event, { defaultPath, content }) => {
   return { canceled: false, filePath: result.filePath };
 });
 
+ipcMain.handle('new-window', () => {
+  createWindow();
+});
+
 function createWindow() {
-  mainWindow = new BrowserWindow({
+  const focused = BrowserWindow.getFocusedWindow();
+  const bounds = focused?.getBounds();
+  const win = new BrowserWindow({
     width: 1220,
     height: 780,
+    ...(bounds ? { x: bounds.x + 28, y: bounds.y + 28 } : {}),
     minWidth: 1220,
     minHeight: 780,
     title: 'Discord CSV2ASS',
@@ -345,16 +374,25 @@ function createWindow() {
     autoHideMenuBar: true,
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
-  mainWindow.on('close', (event) => {
-    if (!exportJob) return;
-    const choice = dialog.showMessageBoxSync(mainWindow, {
+  const webContentsId = win.webContents.id;
+  const state = { window: win, selectedVideo: null, exportJob: null };
+  windowStates.set(webContentsId, state);
+
+  win.loadFile(path.join(__dirname, 'index.html'));
+  win.on('close', (event) => {
+    if (!state.exportJob) return;
+    const choice = dialog.showMessageBoxSync(win, {
       type: 'question', buttons: ['焼き付けを続ける', '中止して終了'], defaultId: 0, cancelId: 0,
       message: '動画の焼き付け中です。中止して終了しますか？',
     });
     if (choice === 0) event.preventDefault();
-    else { exportJob.canceled = true; exportJob.child?.kill(); }
+    else cancelExportJob(state.exportJob);
   });
+  win.on('closed', () => {
+    windowStates.delete(webContentsId);
+  });
+
+  return win;
 }
 
 const gotTheLock = app.requestSingleInstanceLock();
@@ -362,12 +400,8 @@ const gotTheLock = app.requestSingleInstanceLock();
 if (!gotTheLock) {
   app.quit();
 } else {
-  app.on('second-instance', (event, commandLine, workingDirectory) => {
-    // Someone tried to run a second instance, we should focus our window.
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+  app.on('second-instance', () => {
+    createWindow();
   });
 
   app.whenReady().then(() => {
@@ -382,11 +416,13 @@ if (!gotTheLock) {
 }
 
 app.on('before-quit', (event) => {
-  if (!exportJob) return;
+  const activeJobs = [...windowStates.values()]
+    .map((state) => state.exportJob)
+    .filter(Boolean);
+  if (activeJobs.length === 0) return;
   event.preventDefault();
-  exportJob.canceled = true;
-  exportJob.child?.kill();
-  exportJob.done.finally(() => app.quit());
+  activeJobs.forEach((job) => cancelExportJob(job));
+  Promise.all(activeJobs.map((job) => job.done)).finally(() => app.quit());
 });
 
 app.on('window-all-closed', () => {

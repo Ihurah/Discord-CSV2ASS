@@ -46,8 +46,11 @@ Module._load = function (name, ...args) {
   return name === 'electron' ? facade : actualLoad.call(this, name, ...args);
 };
 let failed = false;
+let primaryTested = false;
 const timeout = setTimeout(() => { console.error('UI smoke test timed out'); electron.app.exit(1); }, 90000);
 electron.app.on('browser-window-created', (event, window) => {
+  if (primaryTested) return;
+  primaryTested = true;
   window.webContents.on('console-message', (event, level, message) => {
     if (level >= 2) console.error('Renderer:', message);
   });
@@ -405,7 +408,21 @@ electron.app.on('browser-window-created', (event, window) => {
       assert.equal(await run(`document.documentElement.dataset.uiTheme`), 'light');
       assert.equal(await run(`document.getElementById('val_burn_encoder').value`), 'libx264');
       assert.ok(await run(`document.getElementById('burn_encoding_info').textContent.includes('以前のエンコーダーが利用できない')`));
-      console.log('PASS: Fluent tabs, encoder capabilities/persistence, MP4/WebM/MKV dialogs and exports, emoji previews and settings');
+      await run(`document.getElementById('open_new_window').click();`);
+      const deadline = Date.now() + 10000;
+      while (electron.BrowserWindow.getAllWindows().length < 2 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.equal(electron.BrowserWindow.getAllWindows().length, 2);
+      const secondWindow = electron.BrowserWindow.getAllWindows().find((win) => win !== window);
+      assert.ok(secondWindow);
+      await new Promise((resolve) => {
+        if (!secondWindow.webContents.isLoading()) resolve();
+        else secondWindow.webContents.once('did-finish-load', resolve);
+      });
+      assert.equal(await secondWindow.webContents.executeJavaScript(`MediaUI.ready.then(() => document.getElementById('fluent-root').dataset.ready)`), 'true');
+      secondWindow.destroy();
+      console.log('PASS: Fluent tabs, encoder capabilities/persistence, MP4/WebM/MKV dialogs and exports, emoji previews and settings, multi-window');
     } catch (error) {
       failed = true;
       console.error(error);

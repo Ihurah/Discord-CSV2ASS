@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   getInstalledFonts: () => ipcRenderer.invoke('get-installed-fonts'),
+  openNewWindow: () => ipcRenderer.invoke('new-window'),
   saveAssFile: (payload) => ipcRenderer.invoke('save-ass-file', payload),
   getEmojiSettings: () => ipcRenderer.invoke('get-emoji-settings'),
   addEmojiImage: (text) => ipcRenderer.invoke('add-emoji-image', text),
